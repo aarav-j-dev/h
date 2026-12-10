@@ -1,0 +1,133 @@
+# K8s-FACT namespace, service account and RBAC.
+#
+# The permissions below are the minimum the collector needs, and no more. The
+# least-privilege argument is not incidental: the collector is a high-value
+# target precisely because it has read access to evidence across the cluster, so
+# a compromise of the collector must not hand an attacker more than the ability
+# to read what they could already reach. Each permission is justified inline so
+# that a reviewer can see why it is present and challenge any that seem broad.
+#
+# What the collector deliberately does NOT have:
+#   * No write access to any workload resource except pods/finalizers.
+#   * No access to Secret *values* (it reads Secret references, never contents).
+#   * No cluster-admin, no node shell, no cloud credentials.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: k8s-fact
+  labels:
+    app.kubernetes.io/name: k8s-fact
+    app.kubernetes.io/part-of: forensic-acquisition
+    # Pods in this namespace are excluded from acquisition by default policy, to
+    # prevent the tool from acquiring itself in a feedback loop.
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8s-fact-collector
+  namespace: k8s-fact
+  labels:
+    app.kubernetes.io/name: k8s-fact
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8s-fact-collector
+  labels:
+    app.kubernetes.io/name: k8s-fact
+rules:
+  # Read pods cluster-wide: the primary evidence source, and needed to watch for
+  # terminations in any namespace.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+  # Read pod logs: current and previous container instances.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+
+  # Patch pods/finalizers ONLY. This is the single write permission and it is
+  # scoped to the finalizers subresource, so it cannot be used to modify pod
+  # specs, images or any other field. It is what allows the evidence-preservation
+  # hold; without it the tool degrades to observe-only.
+  - apiGroups: [""]
+    resources: ["pods/finalizers"]
+    verbs: ["update", "patch"]
+
+  # Read the surrounding context needed to establish attribution and blast radius.
+  - apiGroups: [""]
+    resources: ["events", "serviceaccounts", "nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "deployments", "statefulsets", "daemonsets"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get"]
+
+  # Read RBAC to determine the effective authority of a compromised workload.
+  # Read-only: the tool reports privilege, it never grants or revokes it.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list"]
+
+  # Read network policy to bound lateral movement.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list"]
+
+  # NOTE: nodes/proxy (for the kubelet checkpoint route) is deliberately NOT
+  # granted here. It is a powerful permission — it permits arbitrary requests to
+  # the kubelet — and is split into a separate, optional ClusterRole
+  # (20-checkpoint-rbac.yaml) so that an operator makes a conscious decision to
+  # enable memory acquisition rather than receiving it by default.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8s-fact-collector
+  labels:
+    app.kubernetes.io/name: k8s-fact
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8s-fact-collector
+subjects:
+  - kind: ServiceAccount
+    name: k8s-fact-collector
+    namespace: k8s-fact
+---
+# Permission to create Velero Backup objects, scoped to the velero namespace.
+# Separated from the cluster role because volume snapshotting is optional and
+# not every deployment runs Velero.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k8s-fact-velero
+  namespace: velero
+  labels:
+    app.kubernetes.io/name: k8s-fact
+rules:
+  - apiGroups: ["velero.io"]
+    resources: ["backups"]
+    verbs: ["create", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k8s-fact-velero
+  namespace: velero
+  labels:
+    app.kubernetes.io/name: k8s-fact
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k8s-fact-velero
+subjects:
+  - kind: ServiceAccount
+    name: k8s-fact-collector
+    namespace: k8s-fact

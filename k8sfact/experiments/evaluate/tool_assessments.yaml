@@ -1,0 +1,363 @@
+# Comparative forensic-soundness assessment of container forensics tooling.
+#
+# This file is the data behind the Chapter 4 tool survey and the Chapter 6
+# comparison. Each tool is scored 0-3 against every Forensic Soundness
+# Requirement, with a written justification for every score. The justifications
+# are the audit trail: a reader who disputes a score can read the reasoning and
+# the evidence reference rather than having to take the number on trust.
+#
+# IMPORTANT. The scores below are the author's considered assessment based on
+# each tool's public documentation and its design as surveyed in Chapter 4. They
+# are a reasoned analytical judgement, not a measurement, and the dissertation
+# presents them as such. Two things in particular should be checked before the
+# viva:
+#
+#   1. Re-read each tool's current documentation. These tools are actively
+#      developed and a capability scored Absent here may have been added. The
+#      assessment date is recorded against each tool for exactly this reason.
+#   2. Where you have run a tool yourself (KubeForenSys and Velociraptor are in
+#      the proposal's resource list), replace the documentation-based score with
+#      your own observation and cite your own screenshots in Chapter 6. A score
+#      you can demonstrate is far stronger than one you have only read about.
+#
+# The weights are the project's analytical choice and are documented in
+# k8sfact.evaluation. FSR-3 and FSR-4 carry the highest weight because a failure
+# in either is irreversible.
+
+title: "Forensic soundness of container forensics tooling (comparative assessment)"
+
+# Weights may be overridden here; omitted means the defaults in k8sfact.evaluation.
+weights:
+  FSR-1: 1.0
+  FSR-2: 1.0
+  FSR-3: 1.5
+  FSR-4: 1.5
+  FSR-5: 1.25
+  FSR-6: 1.25
+  FSR-7: 1.0
+  FSR-8: 1.0
+  FSR-9: 0.75
+  FSR-10: 1.0
+
+tools:
+
+  - tool_name: "KubeForenSys"
+    tool_version: "as documented, 2025"
+    assessed_by: "author (documentation review — CONFIRM by running against the lab cluster)"
+    assessment_date: "2026-05"
+    scope_note: >
+      Open-source tool from Invictus Incident Response for Azure Kubernetes
+      Service. Collects events, logs and RBAC changes into a timeline. Assessed
+      from its published documentation; the proposal lists it as a tool to be
+      run, so these scores should be corroborated by direct observation.
+    scores:
+      FSR-1:
+        score: 1
+        justification: >
+          Collects control-plane and RBAC data but does not reach the pod runtime
+          layer: no process state, no memory, no writable-layer capture. Strong on
+          the layers it covers, absent on the volatile layers.
+        evidence_reference: "Chapter 4, KubeForenSys documentation review"
+      FSR-2:
+        score: 1
+        justification: >
+          Operates as a post-incident collection run rather than being triggered
+          by detection, so there is no bounded detection-to-acquisition latency;
+          acquisition happens whenever the operator runs it.
+        evidence_reference: "Chapter 4"
+      FSR-3:
+        score: 0
+        justification: >
+          No mechanism to interpose on pod termination. A pod destroyed before the
+          collection run is simply absent from the timeline; this is the exact gap
+          the project addresses and the reason the score is Absent.
+        evidence_reference: "Chapter 4"
+      FSR-4:
+        score: 1
+        justification: >
+          Aggregates data into a timeline but does not, per its documentation,
+          hash artefacts at the point of collection to establish integrity at
+          source. Integrity may be assertable over the exported bundle but not
+          over each artefact as acquired.
+        evidence_reference: "Chapter 4 — CONFIRM against tool output"
+      FSR-5:
+        score: 0
+        justification: >
+          No tamper-evident sequencing or hash chaining of collection runs is
+          documented.
+        evidence_reference: "Chapter 4"
+      FSR-6:
+        score: 1
+        justification: >
+          Produces a timeline that supports some custody narrative, but does not
+          generate a structured chain-of-custody record aligned to ISO/IEC 27037
+          handling activities.
+        evidence_reference: "Chapter 4"
+      FSR-7:
+        score: 2
+        justification: >
+          Being script-driven and open source, a collection run is largely
+          reproducible given the same inputs, which supports repeatability.
+        evidence_reference: "Chapter 4"
+      FSR-8:
+        score: 2
+        justification: >
+          Collection activity is logged by the tool and, being an API client, is
+          also attested in the cluster's own audit log.
+        evidence_reference: "Chapter 4"
+      FSR-9:
+        score: 2
+        justification: >
+          Read-oriented collection with modest cluster impact; does not perturb
+          running workloads beyond the observer effect of API reads.
+        evidence_reference: "Chapter 4"
+      FSR-10:
+        score: 1
+        justification: >
+          No explicit recording of authority or time provenance per acquisition in
+          the documented output, though the operator context is implicit.
+        evidence_reference: "Chapter 4"
+
+  - tool_name: "Velociraptor"
+    tool_version: "as documented, 2025"
+    assessed_by: "author (documentation review — CONFIRM by running against the lab cluster)"
+    assessment_date: "2026-05"
+    scope_note: >
+      General-purpose endpoint DFIR platform with container and cloud
+      capabilities. A mature, widely used tool; assessed here for its container
+      forensics capability specifically, not its full endpoint feature set, which
+      is broader than this project's scope.
+    scores:
+      FSR-1:
+        score: 2
+        justification: >
+          Strong host and endpoint artefact collection, which on a node reaches
+          process and filesystem state; container-scoped completeness depends on
+          node-level access and is less complete for the orchestration layer
+          (RBAC, owner chain) than a Kubernetes-native tool.
+        evidence_reference: "Chapter 4 — CONFIRM"
+      FSR-2:
+        score: 2
+        justification: >
+          Supports hunt-and-collect triggered by detections via its artifact and
+          monitoring framework, giving a more bounded detection-to-collection
+          path than a purely manual tool.
+        evidence_reference: "Chapter 4"
+      FSR-3:
+        score: 1
+        justification: >
+          Can collect node-level state rapidly but does not interpose on
+          Kubernetes pod termination specifically; a pod removed by the
+          orchestrator can still be lost before a node collection reaches its
+          ephemeral state. Partial rather than Absent because node-level live
+          response can sometimes beat the reaping.
+        evidence_reference: "Chapter 4"
+      FSR-4:
+        score: 2
+        justification: >
+          Established DFIR tool with hashing of collected artefacts; integrity at
+          source is part of its collection model.
+        evidence_reference: "Chapter 4 — CONFIRM"
+      FSR-5:
+        score: 1
+        justification: >
+          Hashes artefacts but does not, for container collections, chain
+          acquisitions into a tamper-evident sequence in the manner this project
+          defines.
+        evidence_reference: "Chapter 4"
+      FSR-6:
+        score: 2
+        justification: >
+          Case-oriented workflow supports custody documentation, though not
+          expressed against ISO/IEC 27037 handling activities explicitly.
+        evidence_reference: "Chapter 4"
+      FSR-7:
+        score: 2
+        justification: >
+          Artifact definitions are declarative and shareable, supporting
+          reproducible collection.
+        evidence_reference: "Chapter 4"
+      FSR-8:
+        score: 2
+        justification: >
+          Collection is logged within the platform and attributable to the
+          collecting identity.
+        evidence_reference: "Chapter 4"
+      FSR-9:
+        score: 2
+        justification: >
+          Agent-based collection is designed to be low-impact, though a node agent
+          is a larger footprint than an API-only reader.
+        evidence_reference: "Chapter 4"
+      FSR-10:
+        score: 2
+        justification: >
+          Case and collection metadata support an authority and provenance
+          account, consistent with its use in formal investigations.
+        evidence_reference: "Chapter 4"
+
+  - tool_name: "Sysdig/Falco native capture"
+    tool_version: "as documented, 2025"
+    assessed_by: "author (documentation review)"
+    assessment_date: "2026-05"
+    scope_note: >
+      Falco plus its capture and response integrations (Falcosidekick, Argo),
+      representing the detection-and-response pattern the project's own trigger
+      path builds upon. Assessed as a forensic acquisition capability, which is
+      not its primary purpose: it is a detection system, and this assessment is
+      about how far detection-adjacent capture goes toward forensic soundness.
+    scores:
+      FSR-1:
+        score: 2
+        justification: >
+          System-call capture provides deep process, file and network visibility
+          at the runtime layer, but the orchestration layer (owner chain, RBAC,
+          cluster context) is outside its model.
+        evidence_reference: "Chapter 4"
+      FSR-2:
+        score: 3
+        justification: >
+          Detection-driven by design with very low latency; this is the capability
+          the project reuses for its own trigger path.
+        evidence_reference: "Chapter 4"
+      FSR-3:
+        score: 1
+        justification: >
+          Can automate container checkpointing via response engines, which
+          partially addresses pre-termination capture, but checkpoint-on-detection
+          without holding the pod still races a forced deletion.
+        evidence_reference: "Chapter 4; Pellitteri and Chierici, 2024"
+      FSR-4:
+        score: 1
+        justification: >
+          Capture files are produced but integrity-at-source hashing is not the
+          default posture of the detection pipeline.
+        evidence_reference: "Chapter 4"
+      FSR-5:
+        score: 0
+        justification: >
+          No tamper-evident chaining of captures.
+        evidence_reference: "Chapter 4"
+      FSR-6:
+        score: 0
+        justification: >
+          A detection and alerting system; it does not produce a chain-of-custody
+          record.
+        evidence_reference: "Chapter 4"
+      FSR-7:
+        score: 2
+        justification: >
+          Rules and capture configuration are declarative and reproducible.
+        evidence_reference: "Chapter 4"
+      FSR-8:
+        score: 2
+        justification: >
+          Alerts and captures are logged and timestamped.
+        evidence_reference: "Chapter 4"
+      FSR-9:
+        score: 2
+        justification: >
+          Kernel-level monitoring with bounded overhead; capture adds load but is
+          designed for production use.
+        evidence_reference: "Chapter 4"
+      FSR-10:
+        score: 1
+        justification: >
+          Operational tooling without an explicit per-capture authority and
+          provenance record.
+        evidence_reference: "Chapter 4"
+
+  - tool_name: "K8s-FACT"
+    tool_version: "1.0.0"
+    assessed_by: "author (the artefact under evaluation — scores substantiated by the test suite and by Chapter 6 runs)"
+    assessment_date: "2026-05"
+    scope_note: >
+      The dissertation artefact. These scores are the strongest claims the design
+      supports; each is substantiated either by the test suite (cited by test
+      name in Chapter 6) or by the experimental runs. Scoring one's own tool in
+      the same instrument as the others is deliberate: it subjects the
+      contribution to the same criteria rather than exempting it, and FSR-9 is
+      scored 2 rather than 3 precisely to avoid the appearance of a tool that
+      conveniently maxes its own rubric.
+    scores:
+      FSR-1:
+        score: 3
+        justification: >
+          Acquires all five evidence layers — runtime, logs, descriptor, cluster
+          context, persistent volume — and the control-plane/cloud audit layers,
+          binding them into one package. Every configured layer either produces an
+          artefact or records an explained absence (test:
+          test_all_configured_layers_are_accounted_for).
+        evidence_reference: "Chapter 6; tests/test_acquisition_e2e.py"
+      FSR-2:
+        score: 2
+        justification: >
+          Detection-driven via the Falcosidekick webhook with measured
+          detection-to-receipt latency recorded per acquisition. Scored 2 not 3
+          because end-to-end latency depends on the detection system's own latency,
+          which is outside the tool's control.
+        evidence_reference: "Chapter 6 latency measurements"
+      FSR-3:
+        score: 3
+        justification: >
+          Finalizer interposition holds the pod object open across acquisition,
+          demonstrated to preserve evidence under forced zero-grace deletion where
+          the observe-mode control loses it (tests:
+          test_pod_survives_deletion_while_held,
+          test_observe_mode_loses_evidence_when_pod_deleted_mid_acquisition). This
+          is the project's principal contribution and the control comparison
+          substantiates the score.
+        evidence_reference: "Chapter 6 AS-06; tests/test_acquisition_e2e.py"
+      FSR-4:
+        score: 3
+        justification: >
+          Every artefact is SHA-256 hashed as it is streamed to the store, over the
+          plaintext bytes, before the package is assembled (test:
+          test_artefact_verification_detects_single_byte_change).
+        evidence_reference: "tests/test_integrity.py"
+      FSR-5:
+        score: 3
+        justification: >
+          Merkle root per package and hash-chained manifests across packages;
+          tampering, removal and substitution are all detected by the independent
+          verifier (tests: test_chain_detects_removed_package,
+          test_verifier_detects_a_removed_acquisition).
+        evidence_reference: "tests/test_integrity.py, tests/test_acquisition_e2e.py"
+      FSR-6:
+        score: 3
+        justification: >
+          Append-only hash-chained custody ledger covering all ISO/IEC 27037
+          handling activities, recording failures and refusals as well as
+          successes (tests: test_custody_ledger_covers_all_iso_activities,
+          test_ledger_detects_edited_entry).
+        evidence_reference: "tests/test_custody.py"
+      FSR-7:
+        score: 3
+        justification: >
+          Configuration fingerprint and verbatim query specifications embedded in
+          every package; the acquisition path is exercised deterministically by the
+          test suite, which is itself the repeatability demonstration.
+        evidence_reference: "Chapter 6; test suite"
+      FSR-8:
+        score: 3
+        justification: >
+          Every collector outcome, including skips and failures, is recorded in the
+          ledger with a reason; the tool's own API activity is additionally attested
+          in the cluster audit log it does not control.
+        evidence_reference: "tests/test_acquisition_e2e.py::test_collector_refusals_are_recorded_in_custody"
+      FSR-9:
+        score: 2
+        justification: >
+          Performs no cluster writes other than the finalizer patch, asserted by
+          test (test_tool_performs_no_writes_other_than_finalizer_patches). Scored 2
+          rather than 3 because the finalizer hold is itself a real, if bounded and
+          documented, perturbation of the system, and honesty requires not claiming
+          a perfect score on a criterion the tool knowingly touches.
+        evidence_reference: "tests/test_acquisition_e2e.py"
+      FSR-10:
+        score: 3
+        justification: >
+          Authority, operator and time source recorded in every manifest; forced
+          deletions are themselves captured from the audit log as indicators of
+          anti-forensic intent.
+        evidence_reference: "Chapter 6 AS-06"

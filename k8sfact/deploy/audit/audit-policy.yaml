@@ -1,0 +1,94 @@
+# Kubernetes API server audit policy for K8s-FACT.
+#
+# The audit log is the strongest attribution evidence the tool collects, because
+# the API server writes it and a workload with code execution in a container
+# cannot forge it. But it only contains what the policy tells it to log, so the
+# policy is itself a forensic-readiness decision. This policy is written for
+# investigative value, which is a different objective from the operational
+# minimum most clusters run.
+#
+# The key choice is the audit LEVEL for pod lifecycle events. Four levels exist:
+#   None            log nothing
+#   Metadata        log who/what/when, but not the request or response body
+#   Request         log metadata and the request body
+#   RequestResponse log metadata, request body and response body
+#
+# Scenario AS-04 (privileged pod creation) depends on RequestResponse level for
+# pods: at Metadata level the audit log records that a pod was created but not
+# that it was privileged, because the privileged flag is in the request body.
+# For forensic readiness the body is exactly what matters, so pods are logged at
+# RequestResponse. This costs log volume, which is the trade-off documented in
+# Chapter 5.
+#
+# On a self-managed control plane, pass this file to kube-apiserver with
+#   --audit-policy-file=/etc/kubernetes/audit-policy.yaml
+#   --audit-log-path=/var/log/kubernetes/audit.log
+# On AKS, equivalent coverage is obtained by enabling the AKSAudit diagnostic
+# category to a Log Analytics workspace; the mapping is given in the guide.
+
+apiVersion: audit.k8s.io/v1
+kind: Policy
+# Do not log the audit log's own reads, to avoid a feedback loop.
+omitStages:
+  - "RequestReceived"
+rules:
+  # Pod lifecycle at full fidelity: creation, deletion, exec, attach, port-forward.
+  # This is the forensic core. exec and attach are subresources and are the
+  # events that attribute an interactive shell (AS-01) to an identity.
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources:
+          - "pods"
+          - "pods/exec"
+          - "pods/attach"
+          - "pods/portforward"
+          - "pods/ephemeralcontainers"
+    verbs: ["create", "delete", "deletecollection", "patch", "update"]
+
+  # Secret and ConfigMap access at Metadata level: record THAT a secret was
+  # accessed and by whom, but never the secret's contents. Logging secret bodies
+  # would turn the audit log into a credential store, the same hazard the tool
+  # avoids elsewhere.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "configmaps"]
+
+  # RBAC changes at full fidelity: privilege escalation via a new binding is a
+  # key technique (part of AS-02's follow-on) and the binding body shows exactly
+  # what was granted.
+  - level: RequestResponse
+    resources:
+      - group: "rbac.authorization.k8s.io"
+        resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+
+  # Workload controllers at Request level: enough to see what was deployed
+  # without the response-body volume.
+  - level: Request
+    resources:
+      - group: "apps"
+        resources: ["deployments", "daemonsets", "statefulsets", "replicasets"]
+      - group: "batch"
+        resources: ["jobs", "cronjobs"]
+    verbs: ["create", "delete", "patch", "update"]
+
+  # Authentication and authorization decisions at Metadata level: who
+  # authenticated, from where, and whether they were permitted.
+  - level: Metadata
+    resources:
+      - group: "authentication.k8s.io"
+        resources: ["tokenreviews"]
+      - group: "authorization.k8s.io"
+        resources: ["subjectaccessreviews", "selfsubjectaccessreviews"]
+
+  # The tool's own finalizer patches, so the tool's activity is attested by the
+  # control plane and not only by its own ledger.
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources: ["pods/finalizers"]
+
+  # Everything else at Metadata, so nothing is silently unlogged, but without the
+  # volume of full-body logging for routine traffic.
+  - level: Metadata

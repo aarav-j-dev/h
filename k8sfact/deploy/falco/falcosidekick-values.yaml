@@ -1,0 +1,86 @@
+# Falco + Falcosidekick configuration for K8s-FACT.
+#
+# This connects the detection layer (Falco) to the acquisition layer (K8s-FACT)
+# via Falcosidekick's webhook output. The design decision to use Falcosidekick
+# rather than Falco's gRPC output is deliberate and defended in Chapter 5: Falco
+# deprecated the embedded gRPC server and gRPC output in version 0.43.0 and
+# directs users to Falcosidekick, so building against gRPC would have produced an
+# artefact with a known expiry.
+#
+# Install with:
+#   helm repo add falcosecurity https://falcosecurity.github.io/charts
+#   helm install falco falcosecurity/falco \
+#     --namespace falco --create-namespace \
+#     -f deploy/falco/falcosidekick-values.yaml
+
+# Enable the k8smeta plugin so alerts carry pod and namespace identity, which the
+# trigger evaluator needs to target an acquisition. Without this enrichment,
+# detections arrive without a pod name and are recorded as orphan triggers.
+collectors:
+  kubernetes:
+    enabled: true
+
+falco:
+  # Produce JSON output and include the output fields the tool reads.
+  json_output: true
+  json_include_output_property: true
+  json_include_tags_property: true
+  # Buffered output off: for forensic timing we want alerts emitted as soon as
+  # the rule fires, not batched, because the detection timestamp feeds the
+  # end-to-end latency measurement.
+  buffered_outputs: false
+
+# Load the standard rules plus the supplementary rules that map to the attack
+# scenarios in the evaluation. The supplementary file is mounted separately so it
+# can be reviewed independently of the upstream ruleset.
+customRules:
+  k8s-fact-rules.yaml: |-
+    # Supplementary rules aligned to the evaluation scenarios. These refine, not
+    # replace, the upstream rules; each is tagged with the ATT&CK technique it
+    # detects so that an alert carries its own classification into the evidence.
+    - macro: k8sfact_sensitive_mount
+      condition: (container and fd.name startswith /var/run/secrets/kubernetes.io/serviceaccount)
+
+    - rule: K8s-FACT Service Account Token Read
+      desc: >
+        A process in a container read the mounted service account token. Maps to
+        AS-02 (T1552.001 Unsecured Credentials in Files).
+      condition: >
+        open_read and k8sfact_sensitive_mount and not proc.name in (pause, kubelet)
+      output: >
+        Service account token read in container
+        (pod=%k8s.pod.name ns=%k8s.ns.name container=%container.name
+         proc=%proc.name cmdline=%proc.cmdline file=%fd.name)
+      priority: Warning
+      tags: [container, k8s, mitre_credential_access, T1552.001, k8s-fact]
+
+    - rule: K8s-FACT Forced Pod Deletion Indicator
+      desc: >
+        Informational marker for the anti-forensic scenario AS-06. Forced deletion
+        is detected at the API audit layer, not by Falco; this rule exists so the
+        ruleset documents the scenario coverage in one place.
+      condition: evt.type = execve and proc.cmdline contains "grace-period=0"
+      output: >
+        Forced deletion command observed
+        (pod=%k8s.pod.name ns=%k8s.ns.name cmdline=%proc.cmdline)
+      priority: Notice
+      tags: [k8s, mitre_defense_evasion, T1070, k8s-fact]
+
+falcosidekick:
+  enabled: true
+  config:
+    # Deliver every alert at or above the threshold to the K8s-FACT webhook. The
+    # tool applies its own policy filter on top of this; Falcosidekick's job is
+    # transport, not policy. The custom header carries the shared secret so the
+    # tool can authenticate the delivery.
+    webhook:
+      address: "http://k8s-fact-collector.k8s-fact.svc.cluster.local/falco"
+      minimumpriority: "notice"
+      customHeaders: "X-K8sfact-Token:REPLACE-WITH-THE-WEBHOOK-SECRET"
+    # Also keep a copy in Elasticsearch so that the detection stream itself is
+    # preserved independently of whether acquisition fired — a detection that was
+    # suppressed by policy is still a record worth keeping.
+    elasticsearch:
+      hostport: "http://elasticsearch.logging.svc.cluster.local:9200"
+      index: "falco"
+      minimumpriority: "informational"

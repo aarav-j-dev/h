@@ -1,0 +1,198 @@
+# K8s-FACT configuration and deployment.
+#
+# The ConfigMap below is the effective policy. Its content is hashed into every
+# evidence package (the configuration fingerprint), so a change here is provable
+# after the fact: a reviewer can establish exactly what the tool was instructed
+# to do at the time of any acquisition.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8s-fact-config
+  namespace: k8s-fact
+data:
+  config.yaml: |
+    case_reference: "GREENWICH-MSC-DISSERTATION"
+    environment_profile: "aks"        # or "minikube" for the local fallback
+    authority: >
+      Acquisition performed under the project's approved experimental protocol
+      in an isolated cluster owned by the investigator; synthetic workloads only.
+    operator: "k8s-fact-collector"
+    time_source: "node clock via kubelet, synchronised by host NTP; UTC timestamps"
+    listen_port: 8080
+
+    trigger:
+      priority_threshold: "Warning"
+      per_pod_cooldown_seconds: 120
+      max_acquisitions_per_minute: 20
+      excluded_namespaces: ["k8s-fact", "kube-system"]
+
+    collection:
+      log_tail_lines: 20000
+      log_max_bytes: 67108864
+      audit_window_before_seconds: 900
+      audit_window_after_seconds: 120
+      enable_node_collector: false    # requires the privileged DaemonSet
+      enable_volume_snapshot: true    # requires Velero
+      velero_namespace: "velero"
+      acquire_secret_values: false    # NEVER true: evidence must not become a secret store
+
+    termination:
+      mode: "finalizer"               # "observe" for the experimental control
+      finalizer_name: "forensics.k8s-fact.io/evidence-preservation"
+      max_hold_seconds: 90
+      watchdog_interval_seconds: 30
+
+    store:
+      backend: "local"                # "azure_blob" for immutable WORM storage
+      local_root: "/var/lib/k8s-fact/evidence"
+      retention_days: 90
+      set_read_only_after_seal: true
+      compress_artefacts: true
+
+    log_level: "INFO"
+---
+# The webhook shared secret. In a real deployment this is created out-of-band and
+# never committed to version control; the placeholder here is a reminder, not a
+# usable value. An unauthenticated trigger endpoint lets any workload induce
+# acquisitions, so this secret is a security control, not a convenience.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: k8s-fact-webhook
+  namespace: k8s-fact
+type: Opaque
+stringData:
+  # Replace before deployment:  kubectl -n k8s-fact create secret generic \
+  #   k8s-fact-webhook --from-literal=token="$(openssl rand -hex 32)"
+  token: "REPLACE-ME-WITH-A-RANDOM-SECRET"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: k8s-fact-evidence
+  namespace: k8s-fact
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+  # In the AKS profile, point this at a storage class backed by an immutability
+  # policy so that sealed packages cannot be overwritten or deleted before the
+  # retention period expires.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8s-fact-collector
+  namespace: k8s-fact
+  labels:
+    app.kubernetes.io/name: k8s-fact
+    app.kubernetes.io/component: collector
+spec:
+  # Single replica. The acquisition engine holds in-memory cooldown and chain
+  # state; running two replicas would require externalising that state and is
+  # unnecessary for the experimental scale. Documented as a limitation in the
+  # dissertation rather than hidden.
+  replicas: 1
+  strategy:
+    type: Recreate   # not RollingUpdate: avoid two instances racing the chain tip
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: k8s-fact
+      app.kubernetes.io/component: collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: k8s-fact
+        app.kubernetes.io/component: collector
+        # Exempt the collector itself from being held, belt-and-braces with the
+        # namespace exclusion.
+        k8s-fact.io/never-hold: "true"
+    spec:
+      serviceAccountName: k8s-fact-collector
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 120   # time to release held finalizers on shutdown
+      containers:
+        - name: collector
+          image: ghcr.io/REPLACE-ME/k8s-fact:1.0.0
+          imagePullPolicy: IfNotPresent
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: K8SFACT_CONFIG
+              value: /etc/k8sfact/config.yaml
+            - name: K8SFACT_CLUSTER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: K8SFACT_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: k8s-fact-webhook
+                  key: token
+            # Audit backend (ELK). Unset in the Minikube profile.
+            - name: K8SFACT_ELASTIC_URL
+              value: "http://elasticsearch.logging.svc.cluster.local:9200"
+            - name: K8SFACT_ELASTIC_AUDIT_INDEX
+              value: "kube-audit-*"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/k8sfact
+              readOnly: true
+            - name: evidence
+              mountPath: /var/lib/k8s-fact/evidence
+      volumes:
+        - name: config
+          configMap:
+            name: k8s-fact-config
+        - name: evidence
+          persistentVolumeClaim:
+            claimName: k8s-fact-evidence
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8s-fact-collector
+  namespace: k8s-fact
+  labels:
+    app.kubernetes.io/name: k8s-fact
+spec:
+  selector:
+    app.kubernetes.io/name: k8s-fact
+    app.kubernetes.io/component: collector
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
